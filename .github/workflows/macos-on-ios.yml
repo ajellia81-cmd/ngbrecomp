@@ -2,8 +2,7 @@ name: Ninja Gaiden Black clean release IPA
 'on':
   push:
     branches:
-    - macos-on-ios-upstream072-ui
-  workflow_dispatch: null
+    - dot/ios-4.0.85-v1.1.7-backport
 permissions:
   contents: read
 concurrency:
@@ -11,6 +10,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   convert:
+    # This isolated branch is queued once by the owner-authorized commit, never on a private runner or rerun.
+    if: github.repository == 'ajellia81-cmd/ngbrecomp' && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/dot/ios-4.0.85-v1.1.7-backport' && github.run_attempt == 1
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       NGB_IOS_PERF_PROBE: '0'
@@ -149,20 +150,8 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 porting/macos-on-ios/draft_delivery.py prepare "$RUNNER_TEMP/ngb-draft-receipt.json"
-    - name: Restore verified public ARM64 dependencies
-      id: arm_deps_cache
-      uses: actions/cache/restore@v4
-      with:
-        path: ${{ runner.temp }}/ngb-arm-dependencies
-        key: ngb-arm64-cross-xcode26.3-${{ runner.arch }}-${{ hashFiles('porting/macos-on-ios/arm64_dependencies.py') }}
     - name: Prepare host tools and public ARM64 Mac cross dependencies
       run: "set -euo pipefail\nbrew install cmake ninja pkg-config sevenzip\nbash xboxrecomp/third_party/fetch.sh\nif [ ! -f \"$RUNNER_TEMP/ngb-arm-dependencies/arm64-bottles.json\" ]; then\n  python3 porting/macos-on-ios/arm64_dependencies.py \"$RUNNER_TEMP/ngb-arm-dependencies\" \"$RUNNER_TEMP/ngb-arm-bottle-cache\"\nfi\necho \"NGB_DEPENDENCY_PREFIX=$RUNNER_TEMP/ngb-arm-dependencies\" >> \"$GITHUB_ENV\"\necho \"PKG_CONFIG_LIBDIR=$RUNNER_TEMP/ngb-arm-dependencies/lib/pkgconfig:$RUNNER_TEMP/ngb-arm-dependencies/share/pkgconfig\" >> \"$GITHUB_ENV\"\necho \"PKG_CONFIG_PATH=$RUNNER_TEMP/ngb-arm-dependencies/lib/pkgconfig:$RUNNER_TEMP/ngb-arm-dependencies/share/pkgconfig\" >> \"$GITHUB_ENV\"\n"
-    - name: Cache verified public ARM64 dependencies before private input
-      if: steps.arm_deps_cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
-      with:
-        path: ${{ runner.temp }}/ngb-arm-dependencies
-        key: ${{ steps.arm_deps_cache.outputs.cache-primary-key }}
     - name: Cross-compile clean public renderer before private generation
       shell: bash
       run: 'set -euo pipefail
@@ -265,18 +254,6 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 porting/macos-on-ios/draft_delivery.py upload "$RUNNER_TEMP/ngb-draft-receipt.json" --ipa "$RUNNER_TEMP/ngb-package/NinjaGaidenBlack-macos-on-ios.ipa"
-    - name: Prepare private artifact delivery
-      id: delivery
-      shell: bash
-      run: "set -euo pipefail\numask 077\nmkdir -p build/private-delivery\nopenssl smime -encrypt -binary -aes256 \\\n  -in \"$RUNNER_TEMP/ngb-package/NinjaGaidenBlack-macos-on-ios.ipa\" \\\n  -outform DER -out build/private-delivery/NinjaGaidenBlack-macos-on-ios.ipa.p7m \\\n  porting/macos-on-ios/delivery-recipient.pem\ntest -s build/private-delivery/NinjaGaidenBlack-macos-on-ios.ipa.p7m\necho 'ready=true' >> \"$GITHUB_OUTPUT\"\necho 'Encrypted transport prepared; the recipient private key is never present in Actions.'\n"
-    - name: Upload encrypted game IPA only
-      if: steps.delivery.outputs.ready == 'true'
-      uses: actions/upload-artifact@v4
-      with:
-        name: NinjaGaidenBlack-upstream-0.9.72-encrypted-IPA
-        path: build/private-delivery/*.ipa.p7m
-        if-no-files-found: error
-        retention-days: 7
     - name: Remove private build inputs
       if: always()
       run: 'rm -rf game_files src/recomp/gen "$RUNNER_TEMP/ngb-korean" "$RUNNER_TEMP/ngb-mac-engine" "$RUNNER_TEMP/Ninja Gaiden Black.app" "$RUNNER_TEMP/ngb-converted" "$RUNNER_TEMP/ngb-package"

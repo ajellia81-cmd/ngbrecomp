@@ -2,7 +2,8 @@ name: macOS runtime
 
 on:
   push:
-    branches: ['**']   # not tags: a release's tag is a commit master already ran
+    branches-ignore: ['dot/ios-4.0.85-v1.1.7-backport']
+    tags-ignore: ['**']   # a release's tag is a commit master already ran
   pull_request:
   workflow_dispatch:
 
