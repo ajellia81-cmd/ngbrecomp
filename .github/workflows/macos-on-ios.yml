@@ -2,7 +2,7 @@ name: Ninja Gaiden Black clean release IPA
 'on':
   push:
     branches:
-    - dot/ios-4.0.85-v1.1.7-backport
+    - dot/ios-v1.1.7-private-input-reuse
 permissions:
   contents: read
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
 jobs:
   convert:
     # This isolated branch is queued once by the owner-authorized commit, never on a private runner or rerun.
-    if: github.repository == 'ajellia81-cmd/ngbrecomp' && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/dot/ios-4.0.85-v1.1.7-backport' && github.run_attempt == 1
+    if: github.repository == 'ajellia81-cmd/ngbrecomp' && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/dot/ios-v1.1.7-private-input-reuse' && github.run_attempt == 1
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       NGB_IOS_PERF_PROBE: '0'
@@ -179,10 +179,6 @@ jobs:
         rm src/recomp/gen/public_fixture.c
 
         '
-    - name: Require private disc input
-      env:
-        NGB_DISC_URL: ${{ secrets.NGB_DISC_URL }}
-      run: "if [ -z \"$NGB_DISC_URL\" ]; then\n  echo '::error::Add repository Actions secret NGB_DISC_URL containing the owner-provided Google Drive file link. No ISO or generated source is uploaded by this workflow.'\n  exit 1\nfi\n"
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
@@ -199,11 +195,40 @@ jobs:
         xboxrecomp/.venv/bin/python -m unittest xboxrecomp.tools.disasm.test_observed_seeds xboxrecomp.tools.recomp.test_lifter_sse
 
         '
-    - name: Download disc and validate the supported executable
+    - name: Prepare and verify one private retail executable
       env:
+        GH_TOKEN: ${{ github.token }}
+        NGB_BUILD_INPUT_KEY: ${{ secrets.NGB_BUILD_INPUT_KEY }}
+        NGB_BUILD_INPUT_RELEASE: ${{ vars.NGB_BUILD_INPUT_RELEASE }}
         NGB_DISC_URL: ${{ secrets.NGB_DISC_URL }}
         NGB_DISC_SHA256: ${{ secrets.NGB_DISC_SHA256 }}
-      run: "\"$RUNNER_TEMP/ngb-input-tools/bin/python\" porting/macos-on-ios/korean/private_input.py \\\n  --download --iso \"$RUNNER_TEMP/ngb-private.iso\"\nrm -f \"$RUNNER_TEMP/ngb-private.iso\"\n"
+      shell: bash
+      run: |
+        set -euo pipefail
+        input_python="$RUNNER_TEMP/ngb-input-tools/bin/python"
+        if [[ -n "$NGB_BUILD_INPUT_RELEASE" || -n "$NGB_BUILD_INPUT_KEY" ]]; then
+          [[ "$NGB_BUILD_INPUT_RELEASE" =~ ^[1-9][0-9]*$ && -n "$NGB_BUILD_INPUT_KEY" ]] || {
+            echo '::error::Reusable private input setup is incomplete; refusing fallback.'
+            exit 1
+          }
+          "$input_python" -m pip install 'cryptography==50.0.2'
+          "$input_python" porting/macos-on-ios/korean/test_reusable_input.py
+          release_endpoint="repos/$GITHUB_REPOSITORY/releases/$NGB_BUILD_INPUT_RELEASE"
+          release=$(gh api "$release_endpoint")
+          asset=$(jq -er 'select(.draft == true and .name == "ngb-private-build-input-v1") | [.assets[] | select(.name == "ngb-build-input-v1.enc" and .state == "uploaded")] | select(length == 1) | .[0].id' <<<"$release")
+          [[ "$asset" =~ ^[1-9][0-9]*$ ]]
+          asset_endpoint="repos/$GITHUB_REPOSITORY/releases/assets/$asset"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/$asset_endpoint")" = 404
+          blob="$RUNNER_TEMP/ngb-build-input-v1.enc"
+          (umask 077; gh api -H 'Accept: application/octet-stream' "$asset_endpoint" > "$blob")
+          mkdir -p game_files
+          "$input_python" porting/macos-on-ios/korean/reusable_input.py open "$blob" game_files/default.xbe
+          rm -f "$blob"
+        else
+          [[ -n "$NGB_DISC_URL" ]] || { echo '::error::No authorized reusable input or legacy disc input is configured.'; exit 1; }
+          "$input_python" porting/macos-on-ios/korean/private_input.py --download --input "$RUNNER_TEMP/ngb-private.iso"
+          rm -f "$RUNNER_TEMP/ngb-private.iso"
+        fi
     - name: Fetch and verify pinned Korean patch before private code generation
       shell: bash
       run: |
@@ -258,7 +283,7 @@ jobs:
       if: always()
       run: 'rm -rf game_files src/recomp/gen "$RUNNER_TEMP/ngb-korean" "$RUNNER_TEMP/ngb-mac-engine" "$RUNNER_TEMP/Ninja Gaiden Black.app" "$RUNNER_TEMP/ngb-converted" "$RUNNER_TEMP/ngb-package"
 
-        rm -f "$RUNNER_TEMP/ngb-private.iso" "$RUNNER_TEMP/"*private.log'
+        rm -f "$RUNNER_TEMP/ngb-private.iso" "$RUNNER_TEMP/ngb-build-input-v1.enc" "$RUNNER_TEMP/"*private.log'
     - name: Remove this attempt's empty private delivery fixture on failure
       if: failure()
       env:
