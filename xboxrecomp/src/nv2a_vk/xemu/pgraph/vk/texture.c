@@ -1430,8 +1430,16 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
         else if (binding_found)
             pack_id = snode->pack_id;
     }
-    if (binding_found && possibly_dirty && content_hash != snode->hash &&
-        (snode->replaced || pgraph_vk_texpack_has(pack_id))) {
+    const bool pack_enabled = pgraph_vk_texpack_enabled();
+    const bool pack_toggled = binding_found && !surface_to_texture && pack_id &&
+        snode->pack_enabled != pack_enabled &&
+        ((!pack_enabled && snode->replaced && !pgraph_vk_texpack_is_mem(pack_id)) ||
+         (pack_enabled && !snode->replaced && pgraph_vk_texpack_has(pack_id)));
+    if (binding_found && !surface_to_texture && pack_id && !pack_toggled)
+        snode->pack_enabled = pack_enabled;
+    if (binding_found && (pack_toggled ||
+        (possibly_dirty && content_hash != snode->hash &&
+         (snode->replaced || pgraph_vk_texpack_has(pack_id))))) {
         pgraph_vk_finish(pg, VK_FINISH_REASON_FLUSH);
         texture_cache_release_node_resources(r, snode);
         snode->replaced = false;
@@ -1461,7 +1469,8 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
     memcpy(&snode->key, &key, sizeof(key));
     snode->current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     snode->possibly_dirty = false;
-    snode->hash = content_hash;
+    if (possibly_dirty) snode->hash = content_hash;
+    snode->pack_enabled = pack_enabled;
 
     VkColorFormatInfo vkf = shape_vkf(&state);
     assert(vkf.vk_format != 0);
@@ -1703,8 +1712,12 @@ static bool check_textures_dirty(PGRAPHState *pg)
 {
     PGRAPHVkState *r = pg->vk_renderer_state;
 
+    const bool packs_enabled = pgraph_vk_texpack_enabled();
     for (int i = 0; i < NV2A_MAX_TEXTURES; i++) {
-        if (!r->texture_bindings[i] || pg->texture_dirty[i]) {
+        const TextureBinding *binding = r->texture_bindings[i];
+        if (!binding || pg->texture_dirty[i] ||
+            (pgraph_is_texture_enabled(pg, i) && binding != &r->dummy_texture &&
+             binding->pack_id && binding->pack_enabled != packs_enabled)) {
             return true;
         }
     }

@@ -172,6 +172,7 @@ void ngb_settings_load(NgbSettings *s)
     s->positional_audio = 3;  /* mixed: half the filters, half a pan by direction -- easiest to place (#126); clear
                                * (2) was the default from 0.9.40 to 0.9.51 */
     s->show_hud = 1;
+    s->texture_packs = 1;
     s->talisman = 1;
     s->quick_menu_scale = 0;    /* the quick menu off unless chosen (Gameplay) */
     s->skip_intro = 0;
@@ -248,6 +249,8 @@ void ngb_settings_load(NgbSettings *s)
             s->show_hud = atoi(val) != 0;
         } else if (!strcmp(key, "positional_audio")) {
             s->positional_audio = atoi(val) < 0 ? 0 : atoi(val) > 3 ? 3 : atoi(val);   /* 0 off, 1 console, 2 clear, 3 mixed */
+        } else if (!strcmp(key, "texture_packs")) {
+            s->texture_packs = atoi(val) != 0;
         } else if (!strcmp(key, "smoother_glow")) {
             s->smooth_glow = atoi(val) != 0;
         } else if (!strcmp(key, "detail_under_load")) {
@@ -333,6 +336,7 @@ void ngb_settings_save(const NgbSettings *s)
     fprintf(f, "unlock_movie_theater = %d\n", s->unlock[2]);
     fprintf(f, "movie_ratio = %s\n", s->movie_43 ? "4:3" : "16:9");
     fprintf(f, "shadow_resolution = %d\n", s->shadow_scale);
+    fprintf(f, "texture_packs = %d\n", s->texture_packs);
     fprintf(f, "smoother_glow = %d\n", s->smooth_glow);
     fprintf(f, "detail_under_load = %d\n", s->detail_under_load);
     fprintf(f, "render_thread = %d\n", s->render_thread);

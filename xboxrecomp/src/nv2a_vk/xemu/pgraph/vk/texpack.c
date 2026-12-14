@@ -46,6 +46,7 @@ static int s_mem_n;
 static GMutex s_mem_lock;
 #define MEM_ID_BASE 0xFE00000000000000ull
 static int s_init;
+static int s_repl_enabled = 1;
 static GHashTable *s_have;      /* ids with a replacement file */
 static GHashTable *s_dumped;    /* ids written or queued this run */
 static GAsyncQueue *s_queue;    /* dumps for the writer thread */
@@ -217,12 +218,24 @@ uint64_t pgraph_vk_texpack_id(uint64_t content_hash, const TextureShape *s)
     return XXH3_64bits(v, sizeof v);
 }
 
+void pgraph_vk_texpack_set_enabled(bool enabled)
+{
+    __atomic_store_n(&s_repl_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+bool pgraph_vk_texpack_enabled(void)
+{
+    return __atomic_load_n(&s_repl_enabled, __ATOMIC_ACQUIRE) != 0;
+}
+
+bool pgraph_vk_texpack_is_mem(uint64_t id) { return mem_find(id) != NULL; }
+
 bool pgraph_vk_texpack_has(uint64_t id)
 {
     texpack_init();
     if (mem_find(id))
         return true;
-    return s_repl_dir[0] && g_hash_table_contains(s_have, &id);
+    return pgraph_vk_texpack_enabled() && s_repl_dir[0] && g_hash_table_contains(s_have, &id);
 }
 
 uint8_t *pgraph_vk_texpack_load(uint64_t id, int *w, int *h)
@@ -238,6 +251,7 @@ uint8_t *pgraph_vk_texpack_load(uint64_t id, int *w, int *h)
         return px;
     }
     g_mutex_unlock(&s_mem_lock);
+    if (!pgraph_vk_texpack_enabled()) return NULL;
     char path[1100];
     int n;
     snprintf(path, sizeof path, "%s/%016" PRIx64 ".png", s_repl_dir, id);

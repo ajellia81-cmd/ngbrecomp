@@ -33,7 +33,7 @@
 #include "usb/usb_gamepad.h"
 #include "apu/apu.h"
 
-enum { KEY_UP = 1, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_OK, KEY_BACK, KEY_CLEAR, KEY_ALT_OK };
+enum { KEY_UP = 1, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_OK, KEY_BACK, KEY_CLEAR, KEY_ALT_OK, KEY_ENTER };
 
 /* The settings the game runs with; what the menu starts from. */
 static NgbSettings s_running;
@@ -151,6 +151,7 @@ int ngb_pc_setting(int which)
     switch (which) {
     case 0:  return s_running.scale;
     case 46: return s_running.ios_text_language;
+    case 47: return s_running.texture_packs;
     case 1:  return s_running.anisotropy;
     case 2:  return s_running.shadow_scale;
     case 3:  return s_running.fullscreen;
@@ -194,6 +195,12 @@ void ngb_pc_set_setting(int which, int value)
     }
     ngb_pc_setting(0);
     switch (which) {
+    case 47: {
+        extern void pgraph_vk_texpack_set_enabled(bool enabled);
+        s_running.texture_packs = !!value;
+        pgraph_vk_texpack_set_enabled(s_running.texture_packs != 0);
+        break;
+    }
     case 46: s_running.ios_text_language=value<0?0:value>2?2:value; s_running.text_language_options=1; break;
     case 14: s_running.all_difficulties = value; ngb_set_all_difficulties(value); break;
     case 16: s_running.all_costumes = value; ngb_set_all_costumes(value); break;
@@ -369,7 +376,9 @@ void ngb_pause_tab_hold(void)
     s_wait_release = false;
 }
 
-int ngb_pause_tab_key(int *focus)
+void ngb_pause_resume(void);
+
+static int pause_tab_key(int *focus, bool page)
 {
     static const struct { uint32_t bit; int key; } map[] = {
         { XBOX_GAMEPAD_DPAD_UP, KEY_UP }, { XBOX_GAMEPAD_DPAD_DOWN, KEY_DOWN },
@@ -435,6 +444,13 @@ int ngb_pause_tab_key(int *focus)
     if (!(b & s_tab_rbit))
         s_tab_rbit = 0;
 
+    if (page && *focus && (key == KEY_ENTER || (pressed & XBOX_GAMEPAD_START))) {
+        /* Settings and Exit only; confirmation overlays still use Enter to select. */
+        *focus = 0;
+        ngb_pause_resume();
+        return KEY_ENTER;  /* Let the page suppress its back sound. */
+    }
+    if (key == KEY_ENTER) key = KEY_OK;
     if (!*focus) {
         if(key==KEY_ALT_OK)key=KEY_OK;
         if (key == KEY_OK && !s_open) {
@@ -455,6 +471,9 @@ int ngb_pause_tab_key(int *focus)
     }
     return key;
 }
+
+int ngb_pause_tab_key(int *focus) { return pause_tab_key(focus, false); }
+int ngb_pause_settings_exit_key(int *focus) { return pause_tab_key(focus, true); }
 
 /* The Are you sure? box (src/pause_tab.c) has the pad as a tab's page
  * would: the game sees none until it is given back and let go. */
@@ -1361,7 +1380,7 @@ void nv2a_window_event_hook(const void *sdl_event)
         case SDLK_LEFT:   key = KEY_LEFT; break;
         case SDLK_RIGHT:  key = KEY_RIGHT; break;
         case SDLK_RETURN: case SDLK_KP_ENTER:
-            if (!(ev->key.keysym.mod & KMOD_ALT)) key = KEY_OK;
+            if (!(ev->key.keysym.mod & KMOD_ALT) && !ev->key.repeat) key = KEY_ENTER;
             break;
         case SDLK_ESCAPE: case SDLK_BACKSPACE: key = KEY_BACK; break;
         case SDLK_DELETE: key = KEY_CLEAR; break;

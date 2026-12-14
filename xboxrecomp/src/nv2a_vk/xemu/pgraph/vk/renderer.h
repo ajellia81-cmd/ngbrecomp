@@ -233,6 +233,7 @@ typedef struct TextureBinding {
     uint32_t submit_time;
     uint32_t gen_levels;   /* xboxrecomp: mip levels generated on upload */
     uint64_t pack_id;      /* xboxrecomp: texture pack id (texpack.c) */
+    bool pack_enabled;     /* File-pack state when this cache entry was last used. */
     bool replaced;         /* xboxrecomp: showing the pack's image */
     float repl_scale;      /* xboxrecomp: its size over the title's */
 } TextureBinding;
@@ -583,6 +584,9 @@ void pgraph_vk_drop_textures(PGRAPHState *pg);
 bool pgraph_vk_texpack_active(void);
 uint64_t pgraph_vk_texpack_id(uint64_t content_hash, const TextureShape *s);
 bool pgraph_vk_texpack_has(uint64_t id);
+bool pgraph_vk_texpack_is_mem(uint64_t id);
+bool pgraph_vk_texpack_enabled(void);
+void pgraph_vk_texpack_set_enabled(bool enabled);
 uint8_t *pgraph_vk_texpack_load(uint64_t id, int *w, int *h);
 typedef void (*pgraph_vk_texgen_fn)(uint32_t addr, const void *bytes, uint32_t len,
                                    unsigned format, int w, int h, const void *palette);

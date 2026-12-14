@@ -1259,6 +1259,8 @@ int main(int argc, char **argv)
             snprintf(v, sizeof v, "%d", ngb_settings_runtime_scale(&cfg));
             setenv("NV2A_SCALE", v, 1);
         }
+        extern void pgraph_vk_texpack_set_enabled(bool enabled);
+        pgraph_vk_texpack_set_enabled(cfg.texture_packs != 0);
         if (!getenv("NV2A_TEX_REPLACE")) {
             /* Texture packs: <data>/textures/<id>.png replace the title's
              * textures (NV2A_TEX_DUMP=dir writes the ids it uses). */

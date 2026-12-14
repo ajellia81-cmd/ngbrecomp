@@ -82,7 +82,7 @@ enum { S_RENDER, S_TEXTURE, S_SHADOW, S_DISPLAY, S_VSYNC, S_FPS, S_WINDOW, S_ASP
        S_ESSCHARGE, S_CUTSKIP, S_UNUSED35 /* (the GPU driver was) */, S_RESPONSIVE, S_ALLARM, S_ALLSCROLL,
        S_ONEHIT, S_UNLOCKS,                 /* not a setting: Cheats' row opening the Unlocks page */
        S_HUDSTYLE, S_HUDASPECT, S_TALISMAN, S_CROSSHAIR, S_INTERP,
-       S_COUNT };
+       S_PORT_TEXT_LANGUAGE_SLOT, S_TEXPACK, S_COUNT };
 
 static const char *const s_label[S_COUNT] = {
     "Render Resolution", "Anisotropic Filtering", "Shadow Resolution",
@@ -96,6 +96,8 @@ static const char *const s_label[S_COUNT] = {
     "Responsive Menus", "All Armlets", "All Scrolls",
     "One Hit Kill", "Unlocks", "HUD Style", "HUD Aspect", "Talisman of Rebirth",
     "Bow Crosshair", "Frame Interpolation",
+    [S_PORT_TEXT_LANGUAGE_SLOT] = "",
+    [S_TEXPACK] = "Texture Packs",
 };
 static const char *const s_help[S_COUNT] = {
     "Draws the game at a multiple of the console's resolution.",
@@ -144,6 +146,8 @@ static const char *const s_help[S_COUNT] = {
     "Off: a Talisman of Rebirth is never used; at no health Ryu dies, the talismans kept.",
     "On: a dot in the middle of the screen while aiming a bow in first person.",
     "Experimental. Pictures between the game's frames, on a 120 Hz or faster display.",
+    [S_PORT_TEXT_LANGUAGE_SLOT] = "",
+    [S_TEXPACK] = "Use custom textures from disk. Built-in menu and language graphics are unchanged.",
 };
 
 /* The categories: the strip's words, their rows. */
@@ -155,7 +159,7 @@ static const char *const s_help[S_COUNT] = {
 /* Gameplay: optional changes to how the game plays (off unless chosen; docs/quick-menu.md) */
 static const char *const s_cat_name[CATS] = { "Graphics", "Display", "Sound", "Gameplay", "Cheats", "Controls" };
 static const signed char s_cat_rows[CATS + 1][CAT_ROWS] = {
-    { S_RENDER, S_TEXTURE, S_MSAA, S_SHADOW, S_GLOW, S_LOADDETAIL, S_RTHREAD, S_INTERP, -1 },   /* -1 ends a page shorter than CAT_ROWS */
+    { S_RENDER, S_TEXTURE, S_TEXPACK, S_MSAA, S_SHADOW, S_GLOW, S_LOADDETAIL, S_RTHREAD, S_INTERP },
     { S_ASPECT, S_WINDOW, S_DISPLAY, S_VSYNC, S_FPS, S_HUD, S_HUDSTYLE, S_HUDASPECT, S_SKIP },   /* (a full page) */
     { S_POSAUDIO, S_AUDIOOUT, -1 },
     { S_QUICKSCALE, S_QUICKFREEZE, S_INTERCEPT, S_ESSCHARGE, S_CUTSKIP, S_RESPONSIVE, S_TALISMAN, S_CROSSHAIR, -1 },
@@ -2052,6 +2056,7 @@ static void sprite(uint32_t id, int x, int y, int z, uint8_t anchor, float sx, f
 /* ---------- the page, each frame ---------- */
 
 int ngb_pause_tab_key(int *focus);   /* src/ingame_menu.c */
+int ngb_pause_settings_exit_key(int *focus);
 void ngb_pause_tab_hold(void);
 void ngb_menu_mark(void);            /* src/menu_mouse.c */
 #include "menu_mouse.h"
@@ -2063,7 +2068,7 @@ void ngb_menu_mark(void);            /* src/menu_mouse.c */
 
 /* K_ROW | the row the mouse is on (HIT_*: up to HIT_CTL + CTL_ROWS * 4, past a byte since the quick menu's
  * actions -- read back as a byte, the lower rows of Controls were other rows and categories) */
-enum { K_UP = 1, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, K_CLEAR, K_ROW = 0x10000 };
+enum { K_UP = 1, K_DOWN, K_LEFT, K_RIGHT, K_OK, K_BACK, K_CLEAR, K_RESUMED = 9, K_ROW = 0x10000 };
 
 /* For the mouse (any thread): the row of the page at (x, y) in the menu's
  * 720x480, or -1; *zone -1 on the "<" half of its value, 1 on the ">"
@@ -2124,8 +2129,8 @@ static int ctl_keys(int key, int *row, int strip)
         }
         break;
     case K_DOWN:
-        if (*row < CTL_ROWS - 1 || strip) {
-            *row = *row >= CTL_ROWS - 1 ? -1 : *row + 1;
+        if (*row < CTL_ROWS - 1) {
+            ++*row;
             play_sound(1);
         }
         break;
@@ -2193,7 +2198,8 @@ static void ctl_mouse(int r, int *row)
 static void pt_draw(void)
 {
     int was = s_focus, vals[S_COUNT], n = cat_count(s_cat);
-    int key = ngb_pause_tab_key(&s_focus);
+    int key = ngb_pause_settings_exit_key(&s_focus);
+    if (key == K_RESUMED) return;
     if (key == K_CLEAR && !(s_cat == CAT_CTL && s_row >= 0))
         key = K_OK;                                   /* X chooses, as in the game's menus (#111); in Controls' list it clears */
     if (ngb_bind_capturing()) {                       /* waiting for the key to bind: nothing else */
@@ -2250,12 +2256,10 @@ static void pt_draw(void)
     }
     switch (key) {
     case K_UP:
-        s_row = s_row < 0 ? n - 1 : s_row - 1;
-        play_sound(1);
+        if (s_row >= 0) { --s_row; play_sound(1); }
         break;
     case K_DOWN:
-        s_row = s_row >= n - 1 ? -1 : s_row + 1;
-        play_sound(1);
+        if (s_row < n - 1) { ++s_row; play_sound(1); }
         break;
     case K_LEFT:
     case K_RIGHT:
@@ -2828,7 +2832,8 @@ static void pt_exit_draw(void)
         return;
     }
     int was = s_focus;
-    int key = ngb_pause_tab_key(&s_focus);
+    int key = ngb_pause_settings_exit_key(&s_focus);
+    if (key == K_RESUMED) return;
     if (key == K_CLEAR)
         key = K_OK;                                   /* X chooses, as in the game's menus (#111) */
     if (key & K_ROW) {                                /* the mouse on a row */
@@ -2849,9 +2854,11 @@ static void pt_exit_draw(void)
     switch (key) {
     case K_UP:
     case K_DOWN:
-        s_exit_row = (s_exit_row + (key == K_UP ? EXIT_ROWS - 1 : 1)) % EXIT_ROWS;
-        s_exit_armed = -1;
-        play_sound(1);
+        if ((key == K_UP && s_exit_row > 0) || (key == K_DOWN && s_exit_row + 1 < EXIT_ROWS)) {
+            s_exit_row += key == K_UP ? -1 : 1;
+            s_exit_armed = -1;
+            play_sound(1);
+        }
         break;
     case K_OK:
         play_sound(6);
