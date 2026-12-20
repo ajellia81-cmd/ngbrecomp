@@ -2,8 +2,7 @@ name: Ninja Gaiden Black clean release IPA
 'on':
   push:
     branches:
-    - macos-on-ios-upstream072-ui
-  workflow_dispatch: null
+    - ios-sfd-v1110-release
 permissions:
   contents: read
 concurrency:
@@ -11,11 +10,13 @@ concurrency:
   cancel-in-progress: true
 jobs:
   convert:
+    # This isolated branch is queued once by the owner-authorized commit, never on a private runner or rerun.
+    if: github.repository == 'ajellia81-cmd/ngbrecomp' && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/ios-sfd-v1110-release' && github.run_attempt == 1
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       NGB_IOS_PERF_PROBE: '0'
       NGB_IOS_UI_PROMPT_PROBE: '0'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
     - uses: actions/checkout@v4
@@ -49,6 +50,8 @@ jobs:
         python3 porting/macos-on-ios/tests/loading_guide.py
 
         python3 porting/macos-on-ios/tests/chapter_card.py
+
+        python3 porting/macos-on-ios/tests/movie_header.py
 
         python3 porting/macos-on-ios/tests/proceed_caption.py
 
@@ -190,10 +193,6 @@ jobs:
         rm src/recomp/gen/public_fixture.c
 
         '
-    - name: Require private disc input
-      env:
-        NGB_DISC_URL: ${{ secrets.NGB_DISC_URL }}
-      run: "if [ -z \"$NGB_DISC_URL\" ]; then\n  echo '::error::Add repository Actions secret NGB_DISC_URL containing the owner-provided Google Drive file link. No ISO or generated source is uploaded by this workflow.'\n  exit 1\nfi\n"
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
@@ -210,11 +209,58 @@ jobs:
         xboxrecomp/.venv/bin/python -m unittest xboxrecomp.tools.disasm.test_observed_seeds xboxrecomp.tools.recomp.test_lifter_sse
 
         '
-    - name: Download disc and validate the supported executable
+    - name: Fetch checksum-pinned macOS-on-iOS compatibility layer
+      shell: bash
+      run: |
+        set -euo pipefail
+        compat="$RUNNER_TEMP/ngb-compat"
+        for attempt in 1 2 3; do
+          if git clone https://github.com/zorrobyte/macos-on-ios-public.git "$compat"; then
+            break
+          fi
+          if [ "$attempt" = 3 ]; then
+            echo '::error::Could not download the pinned compatibility layer.'
+            exit 1
+          fi
+          rm -rf -- "$compat"
+          sleep "$((attempt * 5))"
+        done
+        git -C "$compat" checkout c2562a333d4de4c08da4ceb4a4f1485bddb84e04
+        python3 porting/macos-on-ios/prepare_conversion.py "$compat"
+    - name: Prepare and verify one private retail executable
       env:
+        GH_TOKEN: ${{ github.token }}
+        NGB_BUILD_INPUT_KEY: ${{ secrets.NGB_BUILD_INPUT_KEY }}
+        NGB_BUILD_INPUT_RELEASE: ${{ vars.NGB_BUILD_INPUT_RELEASE }}
         NGB_DISC_URL: ${{ secrets.NGB_DISC_URL }}
         NGB_DISC_SHA256: ${{ secrets.NGB_DISC_SHA256 }}
-      run: "\"$RUNNER_TEMP/ngb-input-tools/bin/python\" porting/macos-on-ios/korean/private_input.py \\\n  --download --iso \"$RUNNER_TEMP/ngb-private.iso\"\nrm -f \"$RUNNER_TEMP/ngb-private.iso\"\n"
+      shell: bash
+      run: |
+        set -euo pipefail
+        input_python="$RUNNER_TEMP/ngb-input-tools/bin/python"
+        if [[ -n "$NGB_BUILD_INPUT_RELEASE" || -n "$NGB_BUILD_INPUT_KEY" ]]; then
+          [[ "$NGB_BUILD_INPUT_RELEASE" =~ ^[1-9][0-9]*$ && -n "$NGB_BUILD_INPUT_KEY" ]] || {
+            echo '::error::Reusable private input setup is incomplete; refusing fallback.'
+            exit 1
+          }
+          "$input_python" -m pip install 'cryptography==50.0.2'
+          "$input_python" porting/macos-on-ios/korean/test_reusable_input.py
+          release_endpoint="repos/$GITHUB_REPOSITORY/releases/$NGB_BUILD_INPUT_RELEASE"
+          release=$(gh api "$release_endpoint")
+          asset=$(jq -er 'select(.draft == true and .name == "ngb-private-build-input-v1") | [.assets[] | select(.name == "ngb-build-input-v1.enc" and .state == "uploaded")] | select(length == 1) | .[0].id' <<<"$release")
+          [[ "$asset" =~ ^[1-9][0-9]*$ ]]
+          asset_endpoint="repos/$GITHUB_REPOSITORY/releases/assets/$asset"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/$asset_endpoint")" = 404
+          blob="$RUNNER_TEMP/ngb-build-input-v1.enc"
+          (umask 077; gh api -H 'Accept: application/octet-stream' "$asset_endpoint" > "$blob")
+          mkdir -p game_files
+          "$input_python" porting/macos-on-ios/korean/reusable_input.py open "$blob" game_files/default.xbe
+          rm -f "$blob"
+        else
+          [[ -n "$NGB_DISC_URL" ]] || { echo '::error::No authorized reusable input or legacy disc input is configured.'; exit 1; }
+          "$input_python" porting/macos-on-ios/korean/private_input.py --download --input "$RUNNER_TEMP/ngb-private.iso"
+          rm -f "$RUNNER_TEMP/ngb-private.iso"
+        fi
     - name: Fetch and verify pinned Korean patch before private code generation
       shell: bash
       run: |
@@ -245,13 +291,6 @@ jobs:
       shell: bash
       run: "set -euo pipefail\nif ! cmake -S . -B \"$RUNNER_TEMP/ngb-mac-engine\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DNGB_IOS_PORT_RELEASE=ON -DNGB_MACOS_ON_IOS=ON -DNGB_IOS_PERF_PROBE=OFF -DNGB_IOS_UI_PROMPT_PROBE=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_TOOLCHAIN_FILE=\"$PWD/porting/macos-on-ios/arm64-cross.cmake\" -DCMAKE_PREFIX_PATH=\"$NGB_DEPENDENCY_PREFIX\" -DPKG_CONFIG_EXECUTABLE=\"$(command -v pkg-config)\" -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE > \"$RUNNER_TEMP/mac-config-private.log\" 2>&1; then\n echo '::error::Native macOS CMake configuration failed.'\n python3 porting/macos-on-ios/report_build_errors.py \"$RUNNER_TEMP/mac-config-private.log\"\n exit 1\nfi\nif ! cmake --build \"$RUNNER_TEMP/ngb-mac-engine\" --target ninja_gaiden_black -j2 -- -k0 > \"$RUNNER_TEMP/mac-compile-private.log\" 2>&1; then\n echo '::error::Native macOS build failed. Generated-code diagnostics remain private.'\n python3 porting/macos-on-ios/report_build_errors.py \"$RUNNER_TEMP/mac-compile-private.log\"\n\
         \ exit 1\nfi\npython3 porting/macos-on-ios/package_mac.py \"$RUNNER_TEMP/ngb-mac-engine/NinjaGaidenBlack\" \"$RUNNER_TEMP/Ninja Gaiden Black.app\" \"$RUNNER_TEMP/ngb-korean/KoreanPatch\""
-    - name: Fetch checksum-pinned macOS-on-iOS compatibility layer
-      run: 'git clone https://github.com/zorrobyte/macos-on-ios-public.git "$RUNNER_TEMP/ngb-compat"
-
-        git -C "$RUNNER_TEMP/ngb-compat" checkout c2562a333d4de4c08da4ceb4a4f1485bddb84e04
-
-        python3 porting/macos-on-ios/prepare_conversion.py "$RUNNER_TEMP/ngb-compat"'
-      shell: bash
     - name: Convert Mac app, preserving original game machine instructions
       run: 'set -euo pipefail
 
@@ -265,23 +304,11 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 porting/macos-on-ios/draft_delivery.py upload "$RUNNER_TEMP/ngb-draft-receipt.json" --ipa "$RUNNER_TEMP/ngb-package/NinjaGaidenBlack-macos-on-ios.ipa"
-    - name: Prepare private artifact delivery
-      id: delivery
-      shell: bash
-      run: "set -euo pipefail\numask 077\nmkdir -p build/private-delivery\nopenssl smime -encrypt -binary -aes256 \\\n  -in \"$RUNNER_TEMP/ngb-package/NinjaGaidenBlack-macos-on-ios.ipa\" \\\n  -outform DER -out build/private-delivery/NinjaGaidenBlack-macos-on-ios.ipa.p7m \\\n  porting/macos-on-ios/delivery-recipient.pem\ntest -s build/private-delivery/NinjaGaidenBlack-macos-on-ios.ipa.p7m\necho 'ready=true' >> \"$GITHUB_OUTPUT\"\necho 'Encrypted transport prepared; the recipient private key is never present in Actions.'\n"
-    - name: Upload encrypted game IPA only
-      if: steps.delivery.outputs.ready == 'true'
-      uses: actions/upload-artifact@v4
-      with:
-        name: NinjaGaidenBlack-upstream-0.9.72-encrypted-IPA
-        path: build/private-delivery/*.ipa.p7m
-        if-no-files-found: error
-        retention-days: 7
     - name: Remove private build inputs
       if: always()
       run: 'rm -rf game_files src/recomp/gen "$RUNNER_TEMP/ngb-korean" "$RUNNER_TEMP/ngb-mac-engine" "$RUNNER_TEMP/Ninja Gaiden Black.app" "$RUNNER_TEMP/ngb-converted" "$RUNNER_TEMP/ngb-package"
 
-        rm -f "$RUNNER_TEMP/ngb-private.iso" "$RUNNER_TEMP/"*private.log'
+        rm -f "$RUNNER_TEMP/ngb-private.iso" "$RUNNER_TEMP/ngb-build-input-v1.enc" "$RUNNER_TEMP/"*private.log'
     - name: Remove this attempt's empty private delivery fixture on failure
       if: failure()
       env:
