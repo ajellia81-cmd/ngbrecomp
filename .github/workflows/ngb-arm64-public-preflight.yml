@@ -1,0 +1,61 @@
+name: NGB public ARM64 dependency preflight
+on:
+  push:
+    branches: [ios-sfd-arm64-public-preflight]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Apply existing iOS UI patch and test SFD headers
+      run: |
+        git apply --unidiff-zero porting/macos-on-ios/ui-adapters.patch
+        python3 porting/macos-on-ios/tests/movie_header.py
+    - name: Prepare native ARM64 dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        brew install cmake ninja pkg-config sevenzip sdl2-compat sdl3 libepoxy glib glslang molten-vk vulkan-loader
+        bash xboxrecomp/third_party/fetch.sh
+        prefix="$(brew --prefix)"
+        for library in libvulkan.1.dylib libMoltenVK.dylib libSDL3.0.dylib; do
+          test "$(lipo -archs "$prefix/lib/$library")" = arm64
+        done
+        echo "NGB_DEPENDENCY_PREFIX=$prefix" >> "$GITHUB_ENV"
+        echo "PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig:$prefix/share/pkgconfig" >> "$GITHUB_ENV"
+        echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$prefix/share/pkgconfig" >> "$GITHUB_ENV"
+    - name: Cross-compile clean public renderer before private generation
+      shell: bash
+      run: 'set -euo pipefail
+
+        python3 porting/macos-on-ios/tests/ui_probe_targets.py
+
+        # Configure-only public fixture. No executable is linked or delivered at this stage.
+
+        mkdir -p src/recomp/gen
+
+        printf ''/* Public configure fixture only. */
+
+        void ngb_public_configure_fixture(void){}
+
+        '' > src/recomp/gen/public_fixture.c
+
+        cmake -S . -B "$RUNNER_TEMP/ngb-mac-engine" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DNGB_IOS_PORT_RELEASE=ON -DNGB_MACOS_ON_IOS=ON -DNGB_IOS_PERF_PROBE=OFF -DNGB_IOS_UI_PROMPT_PROBE=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_TOOLCHAIN_FILE="$PWD/porting/macos-on-ios/arm64-cross.cmake" -DCMAKE_PREFIX_PATH="$NGB_DEPENDENCY_PREFIX" -DPKG_CONFIG_EXECUTABLE="$(command -v pkg-config)" -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
+
+        python3 porting/macos-on-ios/tests/ui_probe_targets.py --commands "$RUNNER_TEMP/ngb-mac-engine/compile_commands.json"
+
+        cmake --build "$RUNNER_TEMP/ngb-mac-engine" --target ngb_d3d xbox_nv2a_vk --parallel 2
+
+        ninja -C "$RUNNER_TEMP/ngb-mac-engine" CMakeFiles/ninja_gaiden_black.dir/porting/macos-on-ios/bootstrap.m.o CMakeFiles/ninja_gaiden_black.dir/porting/macos-on-ios/ui_prompt_probe.cpp.o
+
+        rm src/recomp/gen/public_fixture.c
+
+        '
