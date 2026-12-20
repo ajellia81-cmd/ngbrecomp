@@ -152,20 +152,20 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: python3 porting/macos-on-ios/draft_delivery.py prepare "$RUNNER_TEMP/ngb-draft-receipt.json"
-    - name: Restore verified public ARM64 dependencies
-      id: arm_deps_cache
-      uses: actions/cache/restore@v4
-      with:
-        path: ${{ runner.temp }}/ngb-arm-dependencies
-        key: ngb-arm64-cross-xcode26.3-${{ runner.arch }}-${{ hashFiles('porting/macos-on-ios/arm64_dependencies.py') }}
-    - name: Prepare host tools and public ARM64 Mac cross dependencies
-      run: "set -euo pipefail\nbrew install cmake ninja pkg-config sevenzip\nbash xboxrecomp/third_party/fetch.sh\nif [ ! -f \"$RUNNER_TEMP/ngb-arm-dependencies/arm64-bottles.json\" ]; then\n  python3 porting/macos-on-ios/arm64_dependencies.py \"$RUNNER_TEMP/ngb-arm-dependencies\" \"$RUNNER_TEMP/ngb-arm-bottle-cache\"\nfi\necho \"NGB_DEPENDENCY_PREFIX=$RUNNER_TEMP/ngb-arm-dependencies\" >> \"$GITHUB_ENV\"\necho \"PKG_CONFIG_LIBDIR=$RUNNER_TEMP/ngb-arm-dependencies/lib/pkgconfig:$RUNNER_TEMP/ngb-arm-dependencies/share/pkgconfig\" >> \"$GITHUB_ENV\"\necho \"PKG_CONFIG_PATH=$RUNNER_TEMP/ngb-arm-dependencies/lib/pkgconfig:$RUNNER_TEMP/ngb-arm-dependencies/share/pkgconfig\" >> \"$GITHUB_ENV\"\n"
-    - name: Cache verified public ARM64 dependencies before private input
-      if: steps.arm_deps_cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
-      with:
-        path: ${{ runner.temp }}/ngb-arm-dependencies
-        key: ${{ steps.arm_deps_cache.outputs.cache-primary-key }}
+    - name: Prepare native ARM64 dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        brew install cmake ninja pkg-config sevenzip sdl2-compat sdl3 libepoxy glib glslang molten-vk vulkan-loader
+        bash xboxrecomp/third_party/fetch.sh
+        prefix="$(brew --prefix)"
+        for library in libvulkan.1.dylib libMoltenVK.dylib libSDL3.0.dylib; do
+          test "$(lipo -archs "$prefix/lib/$library")" = arm64
+        done
+        echo "NGB_DEPENDENCY_PREFIX=$prefix" >> "$GITHUB_ENV"
+        echo "PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig:$prefix/share/pkgconfig" >> "$GITHUB_ENV"
+        echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$prefix/share/pkgconfig" >> "$GITHUB_ENV"
     - name: Cross-compile clean public renderer before private generation
       shell: bash
       run: 'set -euo pipefail
