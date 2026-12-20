@@ -27,12 +27,48 @@
 #include <math.h>
 #include <string.h>
 #include <strings.h>
+#ifdef NGB_IOS_KOREAN
+#include <stdio.h>
+#endif
 
 int ngb_skip_intro;
 static volatile int s_skip_current;
 static int s_released;   /* the buttons let go since this movie began */
 int ngb_skip_button(void);
 int ngb_pc_setting(int which);   /* src/ingame_menu.c: 34 Skip Any Cutscene */
+
+#ifdef NGB_IOS_KOREAN
+static int s_corrupt_current;
+
+static int movie_header_is_damaged(const char *path)
+{
+    /* The read hook may run many times per movie, including on I/O threads.
+     * Keep the last check per thread so streaming does not reopen the file. */
+    static _Thread_local char checked_path[4096];
+    static _Thread_local int checked_bad;
+    if (strcmp(checked_path, path) == 0)
+        return checked_bad;
+
+    FILE *movie = fopen(path, "rb");
+    if (!movie)
+        return 0;
+    unsigned char header[4];
+    size_t size = fread(header, 1, sizeof(header), movie);
+    int read_error = ferror(movie);
+    fclose(movie);
+    if (read_error)
+        return 0;
+
+    static const unsigned char sfd_header[] = {0x00, 0x00, 0x01, 0xBA};
+    int bad = size != sizeof(header) || memcmp(header, sfd_header, sizeof(header)) != 0;
+    size_t length = strlen(path);
+    if (length < sizeof(checked_path)) {
+        memcpy(checked_path, path, length + 1);
+        checked_bad = bad;
+    }
+    return bad;
+}
+#endif
 
 void ngb_movie_read(const char *host_path)
 {
@@ -42,6 +78,12 @@ void ngb_movie_read(const char *host_path)
             dir = base;
             base = c;
         }
+#ifdef NGB_IOS_KOREAN
+    const char *name = base ? base + 1 : host_path;
+    size_t length = strlen(name);
+    if (length >= 4 && strcasecmp(name + length - 4, ".sfd") == 0)
+        __atomic_store_n(&s_corrupt_current, movie_header_is_damaged(host_path), __ATOMIC_RELEASE);
+#endif
     if (!base || !dir || strncasecmp(dir + 1, "movie", 5) || base - dir != 6 || !strstr(base, ".sfd"))
         return;
     base++;
@@ -100,10 +142,18 @@ loc_00344BFE: ;
 
 loc_00344C04: ;
     eax = MEM32(ecx + 4);
-    {   /* preparing or playing: the game's widescreen mode for it (src/pc_menu.c); ended: not */
-        extern void ngb_movie_playing(int playing);
-        ngb_movie_playing(eax == 1 || eax == 2);
+    extern void ngb_movie_playing(int playing);
+#ifdef NGB_IOS_KOREAN
+    if ((eax == 1 || eax == 2) &&
+        __atomic_exchange_n(&s_corrupt_current, 0, __ATOMIC_ACQ_REL)) {
+        ngb_movie_playing(0);
+        eax = 3;                 /* MWPLY_STAT_PLAYEND: use the game's normal cleanup */
+        esp += 4;
+        return;
     }
+#endif
+    /* Preparing or playing: the game's widescreen mode for it (src/pc_menu.c). */
+    ngb_movie_playing(eax == 1 || eax == 2);
     if (eax == 2 && ngb_movie_skip_now()) {
         eax = 3;                 /* MWPLY_STAT_PLAYEND: as if it had played */
         esp += 4; return;
