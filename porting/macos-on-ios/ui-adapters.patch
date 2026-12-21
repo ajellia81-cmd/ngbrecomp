@@ -450,3 +450,209 @@ diff --git a/src/menu_mouse.c b/src/menu_mouse.c
 +#else
 @@ -286,0 +339 @@
 +#endif
+diff --git a/src/d3d/vk/backend.cpp b/src/d3d/vk/backend.cpp
+--- a/src/d3d/vk/backend.cpp
++++ b/src/d3d/vk/backend.cpp
+@@ -512,8 +512,10 @@
+     float mid_left_now_ = -1e30f, mid_left_own_ = -1e30f, mid_left_prev_ = -1e30f;   // and the line under the karma window
+     // The HUD in play on a screen not 16:9 (HudPlace): this frame's pieces, and the elements -- pieces near
+     // each other, together -- of the frame before, each with the side it keeps to
+-    struct HudBox { float x0, x1, y0, y1; uint32_t at; };   // (at: the draw's number in its frame)
+-    struct HudElem { float x0, x1, y0, y1, ax, ay; uint32_t seen; bool gauge; };
++    struct HudBox { float x0, x1, y0, y1; uint32_t at; bool glow = false; };   // (at: the draw's number in its frame)
++    struct HudElem { float x0, x1, y0, y1, ax, ay; uint32_t seen; bool gauge;
++                     float picture_edge = -1, solid_x0 = 1e30f, solid_x1 = -1e30f;
++                     float largest = 0, second = 0, picture_x1 = 0; };
+     std::vector<HudBox> hud_boxes_;
+     std::vector<HudBox> hud_boxes_prev_;   // the frame before's (a piece drawn before the frame's 3D: the same quad, #219)
+     std::vector<HudBox> hud_gauge_boxes_;   // the frame before's pieces of tall side gauges (hud_gauge_piece)
+@@ -539,7 +541,8 @@
+     bool hud_panel_ = false;
+     int hud_panel_count_ = 0;
+     HudBox hud_panel_box_{}, hud_panel_seen_{};   // the panel's box (the union of the frames it was seen in)
+-    void HudPlace(float x0, float x1, float y0, float y1, float w, float h, float& ax, float& ay);
++    void HudPlace(float x0, float x1, float y0, float y1, float w, float h, float& ax, float& ay, bool glow);
++    float hud_picture_edge_ = -1;
+     bool hud_bottom_ = false;  // HudPlace's last piece: of an element kept to the bottom, not a gauge (a prompt)
+     bool hud_known_ = false;   // HudPlace's last piece: part of an element of the frames before (the HUD's)
+     void HudGroup(float w, float h);
+@@ -3607,6 +3610,8 @@
+             // (what is kept as the HUD's for the frames after: play's pieces only -- not a screen with no 3D, as a shop's,
+             // from its second frame on, whose own pieces would then be known the frame after)
+             const bool keep_box = play3d;
++            // Additive highlights can extend well past the item's actual picture.
++            const bool add_glow = pipe_k.blend && pipe_k.dst == 1 && pipe_k.op == 0x8006;
+             const bool live = !ScreenFrame(threed_);
+             const bool compact = ngb_pc_setting(41) && play3d;
+             // (before the frame's 3D, only the same quad as a piece of the HUD of the frame before -- the karma window's
+@@ -3619,8 +3624,15 @@
+                 return false;
+             };
+             auto hud_piece = [&] {
+-                return (hud_known_ || (last3d_prev_ && st_.drawn >= last3d_prev_)) &&
++                return (hud_known_ || (last3d_prev_ ? st_.drawn >= last3d_prev_ : last3d_now_ && st_.drawn > last3d_now_)) &&
+                        (threed_ >= 30 || (hud_known_ && threed_prev_ >= 30 && same_quad()));
++            };
++            // Keep the picture's outer edge at its old Stretched position while
++            // scaling the icon, its glow and the count about the same point.
++            auto picture_anchor = [&](float ax, float old_scale, float new_scale) {
++                if (hud_picture_edge_ < 0 || new_scale >= 0.999f) return ax;
++                const float edge = hud_picture_edge_;
++                return ax + (edge - ax) * (old_scale - new_scale) / (1 - new_scale);
+             };
+             if (pk_.stretched) {
+                 // The game's 2D in its widescreen mode, the console's 16:9 look, kept 16:9: on a wider screen
+@@ -3649,16 +3661,16 @@
+                 if (n && ky < 0.999f && !paused && !spans) {
+                     float ax = w / 2, ay = h / 2;
+                     if (live && !centred) {
+-                        HudPlace(x0, x1, y0, y1, w, h, ax, ay);
++                        HudPlace(x0, x1, y0, y1, w, h, ax, ay, add_glow);
+                         if (keep_box && x1 - x0 < w * 0.89f && y1 - y0 < h * 0.9f && hud_boxes_.size() < 2048)
+-                            hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn});
++                            hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn, add_glow});
+                     }
+                     bool cornered = live && !centred && ax != w / 2 && hud_piece();
+                     // (what keeps to the bottom -- the "Interact" prompt -- as Stretched draws it: the game draws over it
+                     // where it put it, Muramasa's board as Interact is pressed, over the held picture, #219)
+                     const bool shape = cornered && !hud_bottom_;
+                     c.ext[0] = shape && shaped ? k * small : shape && small < 1 ? small : 1;
+-                    c.ext[1] = shape && (small < 1 || shaped) ? ax : w / 2;
++                    c.ext[1] = shape && (small < 1 || shaped) ? (shaped ? picture_anchor(ax, small, c.ext[0]) : ax) : w / 2;
+                     c.ext[2] = shape && shaped ? small : ky * (shape ? small : 1);
+                     c.ext[3] = ay;
+                     if (ax == w / 2 && ay == h / 2) {
+@@ -3672,15 +3684,16 @@
+                     // the middle.
+                     if (!centred && live) {
+                         float ax = w / 2, ay = h / 2;
+-                        HudPlace(x0, x1, y0, y1, w, h, ax, ay);
++                        HudPlace(x0, x1, y0, y1, w, h, ax, ay, add_glow);
+                         c.ext[1] = ax;
+                         if ((small < 1 || shaped) && ax != w / 2 && !hud_bottom_ && hud_piece()) {
+                             c.ext[0] = (shaped ? k : km) * small;
++                            if (shaped) c.ext[1] = picture_anchor(ax, km * small, c.ext[0]);
+                             c.ext[2] = small;
+                             c.ext[3] = ay;
+                         }
+                         if (keep_box && x1 - x0 < w * 0.89f && y1 - y0 < h * 0.9f && hud_boxes_.size() < 2048)
+-                            hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn});
++                            hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn, add_glow});
+                     }
+                     if (c.ext[1] == w / 2) {   // (a corner's piece is on the screen as narrowed: not clipped)
+                         hud_clip0 = w / 2 * (1 - km);
+@@ -3689,12 +3702,12 @@
+                 } else if (n && (small < 1 || shaped) && !paused && !spans && !centred && live) {
+                     // 16:9: nothing to narrow, the HUD's elements only smaller toward their sides (and Corrected, narrower)
+                     float ax = w / 2, ay = h / 2;
+-                    HudPlace(x0, x1, y0, y1, w, h, ax, ay);
++                    HudPlace(x0, x1, y0, y1, w, h, ax, ay, add_glow);
+                     if (keep_box && x1 - x0 < w * 0.89f && y1 - y0 < h * 0.9f && hud_boxes_.size() < 2048)
+-                        hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn});
++                        hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn, add_glow});
+                     if (ax != w / 2 && !hud_bottom_ && hud_piece()) {
+                         c.ext[0] = (shaped ? k : 1.0f) * small;
+-                        c.ext[1] = ax;
++                        c.ext[1] = shaped ? picture_anchor(ax, small, c.ext[0]) : ax;
+                         c.ext[2] = small;
+                         c.ext[3] = ay;
+                     }
+@@ -3787,9 +3800,9 @@
+                 // HudPlace groups them, the karma window whole) kept to a side or a corner smaller toward it; those
+                 // about the middle (words, subtitles) as drawn
+                 float ax = w / 2, ay = h / 2;
+-                HudPlace(x0, x1, y0, y1, w, h, ax, ay);
++                HudPlace(x0, x1, y0, y1, w, h, ax, ay, add_glow);
+                 if (keep_box && y1 - y0 < h * 0.9f && hud_boxes_.size() < 2048)
+-                    hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn});
++                    hud_boxes_.push_back({x0, x1, y0, y1, st_.drawn, add_glow});
+                 if (ax != w / 2 && !hud_bottom_ && hud_piece()) {   // (the bottom's prompt as drawn, as above)
+                     c.ext[0] = 0.8f;
+                     c.ext[1] = ax;
+@@ -4356,7 +4369,8 @@
+ // A HUD piece in play: the side of the element it was part of the frame before (the smallest whose box holds
+ // its middle); a piece new this frame, along the top by its own box (the health bar as it appears), else
+ // about the middle until the next frame groups it.
+-void VulkanBackend::HudPlace(float x0, float x1, float y0, float y1, float w, float h, float& ax, float& ay) {
++void VulkanBackend::HudPlace(float x0, float x1, float y0, float y1, float w, float h, float& ax, float& ay, bool glow) {
++    hud_picture_edge_ = -1;
+     hud_known_ = false;
+     hud_bottom_ = false;
+     // a screen of panels drawn over the game (a chapter's clear, an item's picture) whole, about the middle, as
+@@ -4434,15 +4448,44 @@
+             float area = (e.x1 - e.x0) * (e.y1 - e.y0);
+             if (area < best) { best = area; hit = &e; }
+         }
++    // A newly equipped projectile can have no matching element from the
++    // previous frame. Its picture, when already drawn, is a better anchor
++    // for the following glow and count than the last weapon's old bounds.
++    hud_side(x0, x1, y0, y1, w, h, ax, ay);
++    if (!gauge && ax == w && ay == 0 && last3d_now_) {
++        const float area = (x1 - x0) * (y1 - y0);
++        float best_picture = 0;
++        for (const HudBox& b : hud_boxes_) {
++            if (b.glow || b.at < last3d_now_ || b.x1 < x0 - 10 || b.x0 > x1 + 10 ||
++                b.y1 < y0 - 4 || b.y0 > y1 + 4)
++                continue;
++            const float bw = b.x1 - b.x0, bh = b.y1 - b.y0;
++            const float pic_area = bw * bh;
++            if (bw >= w * 0.15f || bh <= h * 0.04f || bw < bh * 0.5f ||
++                bw > bh * 2 || std::max(x1, b.x1) - std::min(x0, b.x0) >= w * 0.18f ||
++                (!glow && pic_area < area * 2) || pic_area <= best_picture)
++                continue;
++            best_picture = pic_area;
++            hud_picture_edge_ = b.x1;
++        }
++        if (best_picture > 0) return;
++    }
++    const float bw = x1 - x0, bh = y1 - y0;
++    const bool projectile_picture = !gauge && !glow && ax == w && ay == 0 &&
++        y1 < h * 0.3f && bw >= w * 0.03f && bw < w * 0.15f &&
++        bh > h * 0.04f && bw >= bh * 0.5f && bw <= bh * 2;
+     if (hit) {
++        hud_picture_edge_ = projectile_picture ? x1 : hit->picture_edge;
+         hud_bottom_ = hit->ay == h && !hit->gauge;
+         ax = hit->ax;
+         ay = hit->ay;
+         hud_known_ = true;
+         return;
+     }
+-    hud_side(x0, x1, y0, y1, w, h, ax, ay);
+     if (y1 >= h * 0.3f) ax = w / 2;
++    // The picture may be drawn before its count. Use its own edge until
++    // HudGroup can recognize the complete element.
++    if (projectile_picture) hud_picture_edge_ = x1;
+ }
+ 
+ // Each frame's end: this frame's HUD pieces into elements -- pieces within a few pixels of each other (the
+@@ -4521,6 +4564,19 @@
+             e.x0 = std::min(e.x0, b.x0); e.x1 = std::max(e.x1, b.x1);
+             e.y0 = std::min(e.y0, b.y0); e.y1 = std::max(e.y1, b.y1);
+         }
++        if (!b.glow) {
++            HudElem& e = elems[size_t(slot[size_t(r)])];
++            e.solid_x0 = std::min(e.solid_x0, b.x0);
++            e.solid_x1 = std::max(e.solid_x1, b.x1);
++            const float area = (b.x1 - b.x0) * (b.y1 - b.y0);
++            if (area > e.largest) {
++                e.second = e.largest;
++                e.largest = area;
++                e.picture_x1 = b.x1;
++            } else {
++                e.second = std::max(e.second, area);
++            }
++        }
+     }
+     bool panel = false;
+     HudBox pbox{1e30f, -1e30f, 1e30f, -1e30f, 0};
+@@ -4577,6 +4633,10 @@
+         for (size_t i = 0; i < elems.size(); i++)
+             if (pull[i]) elems[i].ay = 0.0f;
+     }
++    for (HudElem& e : elems)
++        if (!e.gauge && e.ay == 0 && e.ax == w &&
++            e.solid_x1 - e.solid_x0 < w * 0.15f && e.second > 0 && e.largest >= e.second * 2)
++            e.picture_edge = e.picture_x1;
+     if (panel) {   // the panel's reach while it is seen (it slides and grows in)
+         if (!hud_panel_ && hud_panel_count_ == 0) hud_panel_seen_ = pbox;
+         hud_panel_seen_.x0 = std::min(hud_panel_seen_.x0, pbox.x0); hud_panel_seen_.x1 = std::max(hud_panel_seen_.x1, pbox.x1);
