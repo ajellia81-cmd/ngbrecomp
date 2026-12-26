@@ -656,3 +656,119 @@ diff --git a/src/d3d/vk/backend.cpp b/src/d3d/vk/backend.cpp
      if (panel) {   // the panel's reach while it is seen (it slides and grows in)
          if (!hud_panel_ && hud_panel_count_ == 0) hud_panel_seen_ = pbox;
          hud_panel_seen_.x0 = std::min(hud_panel_seen_.x0, pbox.x0); hud_panel_seen_.x1 = std::max(hud_panel_seen_.x1, pbox.x1);
+diff --git a/xboxrecomp/src/kernel/kernel_file.c b/xboxrecomp/src/kernel/kernel_file.c
+--- a/xboxrecomp/src/kernel/kernel_file.c
++++ b/xboxrecomp/src/kernel/kernel_file.c
+@@ -20,6 +20,8 @@
+ #include <stdio.h>
+ 
+ #if !defined(_WIN32)
++#include "platform/vcpu.h"
++#include <stdlib.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <errno.h>
+@@ -911,19 +913,21 @@
+         return STATUS_OBJECT_PATH_NOT_FOUND;
+     }
+ 
+-    int fd;
+-    if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
+-        if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
+-            mkdir(host_path, 0755);   /* EEXIST is fine */
+-        fd = open(host_path, O_RDONLY | O_DIRECTORY);
+-    } else {
+-        /* an existing file opened only to read: a mod in its place (#179, kernel_path.c) */
+-        if (CreateDisposition == XBOX_FILE_OPEN && !(posix_open_flags(DesiredAccess, CreateDisposition) & O_RDWR) &&
+-            !(DesiredAccess & (XBOX_DELETE | XBOX_FILE_WRITE_ATTRIBUTES)) &&   /* (a delete or rename: the file's own) */
+-            xbox_mod_path(host_path, host_path, MAX_PATH))
+-            fprintf(stderr, "  [MODS] %s\n", host_path);
+-        fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
+-    }
++    const BOOL directory = (CreateOptions & XBOX_FILE_DIRECTORY_FILE) != 0;
++    const int flags = directory ? (O_RDONLY | O_DIRECTORY) :
++        posix_open_flags(DesiredAccess, CreateDisposition);
++    if (!directory && CreateDisposition == XBOX_FILE_OPEN && !(flags & O_RDWR) &&
++        !(DesiredAccess & (XBOX_DELETE | XBOX_FILE_WRITE_ATTRIBUTES)) &&
++        xbox_mod_path(host_path, host_path, MAX_PATH))
++        fprintf(stderr, "  [MODS] %s\n", host_path);
++
++    vcpu_block_begin();
++    if (directory && (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF))
++        mkdir(host_path, 0755);   /* EEXIST is fine */
++    int fd = open(host_path, flags, 0644);
++    int open_error = errno;
++    vcpu_block_end();
++    errno = open_error;
+ 
+     if (fd < 0) {
+         int e = errno;
+@@ -965,16 +969,32 @@
+     if (xbox_FileReadHook)
+         xbox_FileReadHook(w32_handle_path(FileHandle), (uint64_t)at, Length);
+ 
+-    /* A syscall does not fault on a write-protected page, it fails: let a
+-     * tracker of guest memory (the GPU's dirty pages) unprotect it first. */
+-    if (xbox_GuestDmaWriteHook)
++    /* For positioned I/O, the host buffer and duplicate descriptor stay
++     * valid while other guest threads run. Implicit reads keep serialization. */
++    void *scratch = NULL;
++    int held_fd = -1;
++    if (Length && ByteOffset && ByteOffset->QuadPart >= 0 && vcpu_self()) {
++        scratch = malloc(Length);
++        if (scratch) {
++            held_fd = dup(fd);
++            if (held_fd < 0) {
++                free(scratch);
++                scratch = NULL;
++            }
++        }
++    }
++    const int read_fd = scratch ? held_fd : fd;
++    char *to = scratch ? scratch : Buffer;
++    off_t previous = scratch ? lseek(read_fd, 0, SEEK_CUR) : 0;
++    if (!scratch && xbox_GuestDmaWriteHook)
+         xbox_GuestDmaWriteHook(Buffer, Length);
+-    /* All that was asked, up to the file's end: a read may stop short (Android's FUSE storage, SD cards) or be
+-     * interrupted by a signal, and the title took a failed or short read of its disc as a dirty disc (#237). */
++
+     ssize_t n = 0;
+     int err = 0;
++    if (scratch)
++        vcpu_block_begin();
+     while ((size_t)n < Length) {
+-        ssize_t r = pread(fd, (char *)Buffer + n, Length - (size_t)n, at + n);
++        ssize_t r = pread(read_fd, to + n, Length - (size_t)n, at + n);
+         if (r < 0) {
+             if (errno == EINTR || errno == EAGAIN)
+                 continue;
+@@ -985,13 +1005,28 @@
+             break;
+         n += r;
+     }
++    if (scratch) {
++        vcpu_block_end();
++        if (n > 0) {
++            if (xbox_GuestDmaWriteHook)
++                xbox_GuestDmaWriteHook(Buffer, (size_t)n);
++            memcpy(Buffer, scratch, (size_t)n);
++        }
++        free(scratch);
++    }
++    /* Keep another thread's changed offset, and never seek a reused fd. */
++    if ((n > 0 || !err) &&
++        (held_fd < 0 || (previous >= 0 && lseek(read_fd, 0, SEEK_CUR) == previous)))
++        lseek(read_fd, at + n, SEEK_SET);
++    if (held_fd >= 0)
++        close(held_fd);
++
+     if (err && n == 0) {
+         fprintf(stderr, "[FILE] read of %u at %lld failed: errno %d\n", (unsigned)Length, (long long)at, err);
+         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+         IoStatusBlock->Information = 0;
+         return STATUS_UNSUCCESSFUL;
+     }
+-    lseek(fd, at + n, SEEK_SET);   /* the position past what was read, as read() leaves it */
+ 
+     IoStatusBlock->Information = (ULONG_PTR)n;
+     if (n == 0 && Length > 0) {
