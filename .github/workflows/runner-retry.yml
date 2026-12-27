@@ -26,7 +26,7 @@ jobs:
           (github.event.workflow_run.head_repository.full_name == github.repository &&
            github.event.workflow_run.event == 'push' &&
            github.event.workflow_run.conclusion == 'failure')) }}
-    uses: ajellia81-cmd/runner-retry-policy/.github/workflows/retry.yml@8bb82e1aa32f20bcc91d601a7a21a3a5ba1ca2b6
+    uses: ajellia81-cmd/runner-retry-policy/.github/workflows/retry.yml@6fdf1452ec1f40661111a933de710eb030dd0d2e
     with:
       run_id: ${{ github.event.workflow_run.id && format('{0}', github.event.workflow_run.id) || inputs.run_id }}
       source_sha: ${{ github.event.workflow_run.head_sha || inputs.source_sha }}
