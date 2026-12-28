@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
     env:
-      GH_TOKEN: ${{ github.token }}
+      DELIVERY_TOKEN: ${{ secrets.NGB_IPA_WRITE_TOKEN }}
       SOURCE_SHA: 3105f83a0d7d30de19966b2f11c7795a0fa6af63
     steps:
     - name: Verify draft delivery of one harmless text file
@@ -31,11 +31,13 @@ jobs:
         from urllib.parse import urlencode, urlsplit
         from urllib.request import Request, urlopen
 
-        repo = os.environ["GITHUB_REPOSITORY"]
+        repo = "ajellia81-cmd/NGB-iOS-private-delivery"
         sha = os.environ["SOURCE_SHA"]
-        token = os.environ["GH_TOKEN"]
+        token = os.environ["DELIVERY_TOKEN"]
+        assert token, "Private delivery credential is unavailable."
         tag = "ios-draft-fixture-" + os.environ["GITHUB_RUN_ID"]
-        base = f"https://api.github.com/repos/{repo}/releases"
+        repo_api = f"https://api.github.com/repos/{repo}"
+        base = f"{repo_api}/releases"
         name = "visibility-fixture.txt"
         fixture = b"Public test text to verify an unpublished draft asset.\n"
         recorded_headers = (
@@ -61,6 +63,7 @@ jobs:
             expected_hosts = ("api.github.com", "uploads.github.com")
             parsed = urlsplit(url)
             assert parsed.scheme == "https" and parsed.netloc in expected_hosts
+            assert parsed.path == f"/repos/{repo}" or parsed.path.startswith(f"/repos/{repo}/")
             query = Request(url, data=data, method=method, headers={
                 "Accept": "application/octet-stream" if binary else "application/vnd.github+json",
                 "Content-Type": content_type, "X-GitHub-Api-Version": "2022-11-28",
@@ -76,7 +79,7 @@ jobs:
                         return raw
                     result = json.loads(raw) if raw else {}
                     log_response(label, response, {key: result[key] for key in
-                                 ("id", "draft", "target_commitish", "state", "size")
+                                 ("id", "draft", "target_commitish", "state", "size", "private", "visibility")
                                  if key in result})
                     return result
             except HTTPError as error:
@@ -91,20 +94,26 @@ jobs:
                 "--output", os.devnull, "--write-out", "%{http_code}", url,
             ], text=True)
 
+        metadata = request("verify private destination", repo_api)
+        assert metadata["private"] is True and metadata["visibility"] == "private"
+        assert metadata["full_name"].lower() == repo.lower() and metadata["default_branch"] == "main"
+        main = request("verify destination main", f"{repo_api}/branches/main")
+        target = main["commit"]["sha"]
+        assert re.fullmatch(r"[0-9a-f]{40}", target)
         release = request("create draft", base, "POST", json.dumps({
-            "tag_name": tag, "target_commitish": sha, "name": "NGB private delivery fixture",
-            "body": "Benign draft visibility test. Keep unpublished.",
+            "tag_name": tag, "target_commitish": target, "name": "NGB private delivery fixture",
+            "body": f"Benign draft visibility test. Source: {sha}. Keep unpublished.",
             "draft": True, "prerelease": False, "generate_release_notes": False,
         }).encode("utf-8"))
         release_api = f"{base}/{release['id']}"
         try:
-            assert release["draft"] is True and release["target_commitish"] == sha
+            assert release["draft"] is True and release["target_commitish"] == target
             upload = release["upload_url"].split("{", 1)[0]
             assert upload == f"https://uploads.github.com/repos/{repo}/releases/{release['id']}/assets"
             asset = request("upload text", upload + "?" + urlencode({"name": name}),
                             "POST", fixture, "text/plain")
             current = request("verify draft", release_api)
-            assert current["draft"] is True and current["target_commitish"] == sha
+            assert current["draft"] is True and current["target_commitish"] == target
             attached, = current["assets"]
             assert attached["id"] == asset["id"] and attached["name"] == name
             assert attached["state"] == "uploaded" and attached["size"] == len(fixture)
