@@ -9,7 +9,7 @@ jobs:
   fixture:
     name: convert
     if: github.repository == 'ajellia81-cmd/ngbrecomp' && github.ref == 'refs/heads/master'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -21,7 +21,6 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
-        test "$(uname -m)" = arm64
         python3 - <<'PY'
         import hashlib
         import json
