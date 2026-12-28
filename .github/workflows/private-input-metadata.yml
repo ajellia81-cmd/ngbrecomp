@@ -1,0 +1,112 @@
+name: NGB private input metadata check
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: ngb-private-input-metadata
+  cancel-in-progress: false
+jobs:
+  metadata:
+    name: convert
+    if: github.repository == 'ajellia81-cmd/ngbrecomp' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+    - name: Check input metadata and anonymous visibility without downloading the input
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NGB_BUILD_INPUT_RELEASE: ${{ vars.NGB_BUILD_INPUT_RELEASE }}
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import json
+        import os
+        import re
+        import subprocess
+        from urllib.parse import urlsplit
+
+        repo = os.environ["GITHUB_REPOSITORY"]
+        requested_release = os.environ.get("NGB_BUILD_INPUT_RELEASE", "")
+        if not re.fullmatch("[1-9][0-9]*", requested_release):
+            raise SystemExit("The configured input release ID is missing or invalid.")
+        base = f"repos/{repo}/releases"
+        wanted_headers = {
+            "content-type", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining",
+            "x-ratelimit-reset", "x-ratelimit-resource", "x-github-request-id",
+            "x-accepted-github-permissions",
+        }
+
+        def response(label, raw):
+            header, _, body = raw.partition("\n\n")
+            lines = header.splitlines()
+            status = re.match(r"HTTP/\S+ (\d{3})", lines[0]) if lines else None
+            code = int(status[1]) if status else None
+            headers = {key.lower(): value.strip() for line in lines[1:]
+                       for key, sep, value in [line.partition(":")]
+                       if sep and key.lower() in wanted_headers}
+            print(json.dumps({"check": label, "http": code, "headers": headers}), flush=True)
+            return code, headers, body
+
+        release_call = subprocess.run([
+            "gh", "api", "--include", "--method", "GET", f"{base}/{requested_release}",
+            "-H", "Accept: application/vnd.github+json",
+        ], text=True, capture_output=True, timeout=35)
+        status, _, body = response("authenticated release metadata", release_call.stdout)
+        if status != 200 or release_call.returncode:
+            raise SystemExit("Authenticated release metadata rejected.")
+        release = json.loads(body)
+        candidates = [asset for asset in release.get("assets", [])
+                      if asset.get("name") == "ngb-build-input-v1.enc"
+                      and asset.get("state") == "uploaded"]
+        expected_name = release.get("name") == "ngb-private-build-input-v1"
+        print(json.dumps({"configured release is draft": release.get("draft") is True,
+                          "expected release name": expected_name,
+                          "matching uploaded metadata count": len(candidates)}), flush=True)
+        if release.get("draft") is not True or not expected_name or len(candidates) != 1:
+            raise SystemExit("The configured input failed the existing draft/asset metadata gate.")
+        asset = candidates[0]
+        if not isinstance(asset.get("id"), int) or asset["id"] <= 0:
+            raise SystemExit("The expected asset does not have a valid metadata ID.")
+
+        anonymous_env = {name: value for name, value in os.environ.items()
+                         if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        url = f"https://api.github.com/{base}/assets/{asset['id']}"
+        anonymous_call = subprocess.run([
+            "curl", "-q", "--silent", "--show-error", "--max-time", "25",
+            "--include", "--suppress-connect-headers", "--max-filesize", "262144",
+            "-H", "Accept: application/vnd.github+json", url,
+        ], text=True, capture_output=True, timeout=30, env=anonymous_env)
+        if anonymous_call.returncode:
+            raise SystemExit(f"Anonymous API request failed in curl ({anonymous_call.returncode}).")
+        status, headers, body = response("anonymous asset API metadata", anonymous_call.stdout)
+        if status != 200 and "json" in headers.get("content-type", ""):
+            try:
+                error = json.loads(body)
+            except ValueError:
+                error = {}
+            text = str(error.get("message", ""))
+            flags = {"not_found": "not found" in text.lower(),
+                     "rate_limit": "rate limit" in text.lower(),
+                     "integration": "not accessible by integration" in text.lower()}
+            print(json.dumps({"anonymous API error category": flags}), flush=True)
+
+        for label, target in (("anonymous draft page HEAD", release["html_url"]),
+                              ("anonymous browser asset HEAD", asset["browser_download_url"])):
+            parsed = urlsplit(target)
+            if (parsed.scheme != "https" or parsed.netloc != "github.com"
+                    or not parsed.path.startswith(f"/{repo}/releases/")):
+                raise SystemExit("Unexpected GitHub release metadata URL.")
+            code = subprocess.check_output([
+                "curl", "-q", "--silent", "--show-error", "--head", "--max-time", "25",
+                "--output", os.devnull, "--write-out", "%{http_code}", target,
+            ], text=True, env=anonymous_env)
+            print(json.dumps({"check": label, "http": int(code)}), flush=True)
+            if code != "404":
+                raise SystemExit("Anonymous GitHub web access did not return 404.")
+        if status != 404:
+            raise SystemExit("The existing anonymous API privacy gate did not return 404.")
+        print("Existing input metadata and anonymous privacy gates passed. No asset bytes requested.")
+        PY
