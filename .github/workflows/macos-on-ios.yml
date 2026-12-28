@@ -451,13 +451,36 @@ jobs:
           "$input_python" -m pip install 'cryptography==50.0.2'
           "$input_python" porting/macos-on-ios/korean/test_reusable_input.py
           release_endpoint="repos/$GITHUB_REPOSITORY/releases/$NGB_BUILD_INPUT_RELEASE"
-          release=$(gh api "$release_endpoint")
-          asset=$(jq -er 'select(.draft == true and .name == "ngb-private-build-input-v1") | [.assets[] | select(.name == "ngb-build-input-v1.enc" and .state == "uploaded")] | select(length == 1) | .[0].id' <<<"$release")
-          [[ "$asset" =~ ^[1-9][0-9]*$ ]]
+          if ! release=$(gh api "$release_endpoint"); then
+            echo '::error::Authenticated input release metadata lookup failed.'
+            exit 1
+          fi
+          if ! asset=$(jq -er 'select(.draft == true and .name == "ngb-private-build-input-v1") | [.assets[] | select(.name == "ngb-build-input-v1.enc" and .state == "uploaded")] | select(length == 1) | .[0].id' <<<"$release") || [[ ! "$asset" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Configured input release failed the required draft or unique uploaded asset check.'
+            exit 1
+          fi
           asset_endpoint="repos/$GITHUB_REPOSITORY/releases/assets/$asset"
-          test "$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/$asset_endpoint")" = 404
+          headers=$(mktemp "$RUNNER_TEMP/ngb-input-headers.XXXXXX")
+          if ! status=$(curl -q -sS --max-time 25 -D "$headers" -o /dev/null -w '%{http_code}' "https://api.github.com/$asset_endpoint"); then
+            echo '::error::Anonymous input API request failed before the required 404 could be verified.'
+            rm -f "$headers"
+            exit 1
+          fi
+          if [[ "$status" != 404 ]]; then
+            echo "::error::Anonymous input API returned HTTP ${status}; required 404 was not confirmed."
+            awk 'tolower($0) ~ /^(x-github-request-id|x-ratelimit-limit|x-ratelimit-remaining|x-ratelimit-reset|retry-after):/' "$headers"
+            rm -f "$headers"
+            exit 1
+          fi
+          rm -f "$headers"
+          echo 'Existing input metadata and anonymous API 404 verified.'
           blob="$RUNNER_TEMP/ngb-build-input-v1.enc"
-          (umask 077; gh api -H 'Accept: application/octet-stream' "$asset_endpoint" > "$blob")
+          if ! (umask 077; gh api -H 'Accept: application/octet-stream' "$asset_endpoint" > "$blob"); then
+            echo '::error::Authenticated transfer of the approved encrypted input failed.'
+            rm -f "$blob"
+            exit 1
+          fi
+          echo 'Authenticated encrypted input transfer completed.'
           mkdir -p game_files
           "$input_python" porting/macos-on-ios/korean/reusable_input.py open "$blob" game_files/default.xbe
           rm -f "$blob"
