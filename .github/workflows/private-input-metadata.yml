@@ -9,7 +9,7 @@ jobs:
   metadata:
     name: convert
     if: github.repository == 'ajellia81-cmd/ngbrecomp' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 5
     permissions:
       contents: write
@@ -21,7 +21,9 @@ jobs:
         NGB_BUILD_INPUT_RELEASE: ${{ vars.NGB_BUILD_INPUT_RELEASE }}
       run: |
         set -euo pipefail
+        test "$(uname -m)" = arm64
         python3 - <<'PY'
+        from http.client import HTTPSConnection
         import json
         import os
         import re
@@ -74,6 +76,22 @@ jobs:
         anonymous_env = {name: value for name, value in os.environ.items()
                          if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
         url = f"https://api.github.com/{base}/assets/{asset['id']}"
+        # Inspect the default Accept response headers without consuming the body
+        # or following redirects, including if the server ever offers a binary.
+        version = subprocess.check_output(["curl", "--version"], text=True).split()[1]
+        connection = HTTPSConnection("api.github.com", timeout=25)
+        try:
+            connection.request("GET", urlsplit(url).path, headers={
+                "Accept": "*/*", "User-Agent": f"curl/{version}",
+            })
+            default_response = connection.getresponse()
+            default_status = default_response.status
+            headers = {key.lower(): value for key, value in default_response.getheaders()
+                       if key.lower() in wanted_headers}
+            print(json.dumps({"check": "anonymous asset API default Accept",
+                              "http": default_status, "headers": headers}), flush=True)
+        finally:
+            connection.close()
         anonymous_call = subprocess.run([
             "curl", "-q", "--silent", "--show-error", "--max-time", "25",
             "--include", "--suppress-connect-headers", "--max-filesize", "262144",
@@ -106,7 +124,7 @@ jobs:
             print(json.dumps({"check": label, "http": int(code)}), flush=True)
             if code != "404":
                 raise SystemExit("Anonymous GitHub web access did not return 404.")
-        if status != 404:
+        if status != 404 or default_status != 404:
             raise SystemExit("The existing anonymous API privacy gate did not return 404.")
         print("Existing input metadata and anonymous privacy gates passed. No asset bytes requested.")
         PY
