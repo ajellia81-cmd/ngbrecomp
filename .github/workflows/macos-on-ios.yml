@@ -460,19 +460,116 @@ jobs:
             exit 1
           fi
           asset_endpoint="repos/$GITHUB_REPOSITORY/releases/assets/$asset"
-          headers=$(mktemp "$RUNNER_TEMP/ngb-input-headers.XXXXXX")
-          if ! status=$(curl -q -sS --max-time 25 -D "$headers" -o /dev/null -w '%{http_code}' "https://api.github.com/$asset_endpoint"); then
-            echo '::error::Anonymous input API request failed before the required 404 could be verified.'
-            rm -f "$headers"
-            exit 1
-          fi
-          if [[ "$status" != 404 ]]; then
-            echo "::error::Anonymous input API returned HTTP ${status}; required 404 was not confirmed."
-            awk 'tolower($0) ~ /^(x-github-request-id|x-ratelimit-limit|x-ratelimit-remaining|x-ratelimit-reset|retry-after):/' "$headers"
-            rm -f "$headers"
-            exit 1
-          fi
-          rm -f "$headers"
+          "$input_python" - "https://api.github.com/$asset_endpoint" <<'NGB_INPUT_RATE_GATE'
+        """Require anonymous HTTP 404 for the existing input asset."""
+        from email.utils import parsedate_to_datetime
+        import math
+        import os
+        from pathlib import Path
+        import re
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+        import time
+
+        # Preserve roughly an hour of the existing 120-minute job for the build.
+        MAX_WAIT_SECONDS = 3605
+        OBSERVED_HEADERS = {
+            "retry-after", "x-github-request-id", "x-ratelimit-limit",
+            "x-ratelimit-remaining", "x-ratelimit-reset",
+        }
+
+
+        def wait_for_rate_limit(status, headers, now):
+            remaining = headers.get("x-ratelimit-remaining")
+            retry_after = headers.get("retry-after")
+            if status not in (403, 429) or (remaining != "0" and retry_after is None):
+                return None
+
+            deadlines = []
+            reset = headers.get("x-ratelimit-reset")
+            if remaining == "0" and reset is not None:
+                if not re.fullmatch(r"[0-9]{1,12}", reset):
+                    raise ValueError("Invalid GitHub rate-limit reset time")
+                deadlines.append(int(reset))
+            if retry_after is not None:
+                if re.fullmatch(r"[0-9]{1,12}", retry_after):
+                    deadlines.append(now + int(retry_after))
+                else:
+                    try:
+                        retry_date = parsedate_to_datetime(retry_after)
+                        if retry_date.tzinfo is None:
+                            raise ValueError
+                        deadlines.append(retry_date.timestamp())
+                    except (OverflowError, TypeError, ValueError):
+                        raise ValueError("Invalid GitHub Retry-After header") from None
+
+            if not deadlines:
+                raise ValueError("GitHub reported rate exhaustion without a reset time")
+            return max(1, math.ceil(max(deadlines) - now) + 1)
+
+
+        def request_unauthenticated(url):
+            env = {name: value for name, value in os.environ.items()
+                   if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+            with TemporaryDirectory() as tmp:
+                headers_path = Path(tmp) / "headers"
+                result = subprocess.run([
+                    "curl", "-q", "-sS", "--max-time", "25", "--suppress-connect-headers",
+                    "--max-filesize", "262144", "-D", str(headers_path),
+                    "-o", os.devnull, "-w", "%{http_code}", url,
+                ], env=env, text=True, capture_output=True, timeout=30)
+                if result.returncode or not re.fullmatch(r"[1-5][0-9]{2}", result.stdout):
+                    raise RuntimeError(
+                        f"Anonymous input API request could not verify 404 (curl exit {result.returncode})"
+                    )
+                headers = {}
+                for line in headers_path.read_text(encoding="latin-1").splitlines():
+                    if line.startswith("HTTP/"):
+                        headers.clear()
+                    key, sep, value = line.partition(":")
+                    if sep and key.lower() in OBSERVED_HEADERS:
+                        headers[key.lower()] = value.strip()
+            return int(result.stdout), headers
+
+
+        def log_status(status, headers):
+            print(f"Anonymous input API returned HTTP {status}.", flush=True)
+            for key, value in sorted(headers.items()):
+                print(f"{key}: {value}", flush=True)
+
+
+        def require_private_input(url, request=request_unauthenticated, sleep=time.sleep, clock=time.time):
+            status, headers = request(url)
+            if status == 404:
+                return
+            log_status(status, headers)
+            delay = wait_for_rate_limit(status, headers, clock())
+            if delay is None:
+                raise RuntimeError(f"Anonymous API privacy check returned HTTP {status}; required 404")
+            if delay > MAX_WAIT_SECONDS:
+                raise RuntimeError(
+                    f"GitHub requires a {delay}s wait; exceeds the approved CI wait budget"
+                )
+            print(f"GitHub anonymous API rate limit reached; waiting {delay}s for its reset.", flush=True)
+            sleep(delay)
+            status, headers = request(url)
+            if status != 404:
+                log_status(status, headers)
+                raise RuntimeError(f"Anonymous API check after the reset returned HTTP {status}; required 404")
+
+
+        if __name__ == "__main__":
+            if len(sys.argv) != 2 or not re.fullmatch(
+                r"https://api.github.com/repos/ajellia81-cmd/ngbrecomp/releases/assets/[1-9][0-9]*",
+                sys.argv[1],
+            ):
+                raise SystemExit("Unexpected private input asset metadata URL")
+            try:
+                require_private_input(sys.argv[1])
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                raise SystemExit(f"::error::{error}") from None
+        NGB_INPUT_RATE_GATE
           echo 'Existing input metadata and anonymous API 404 verified.'
           blob="$RUNNER_TEMP/ngb-build-input-v1.enc"
           if ! (umask 077; gh api -H 'Accept: application/octet-stream' "$asset_endpoint" > "$blob"); then
